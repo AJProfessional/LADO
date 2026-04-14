@@ -1,0 +1,182 @@
+
+
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddOpenApiDocument(config =>
+{
+    config.Title = "Directory API";
+    config.Description = "API for managing directories and files.";
+    config.Version = "v1";
+});
+
+var app = builder.Build();
+
+if (app.Environment.IsDevelopment())
+{
+    app.UseOpenApi();
+    app.UseSwaggerUi(config =>
+    {
+        config.DocumentTitle = "Directory API Documentation";
+        config.Path = "/docs";
+        config.DocumentPath = "/openapi.json";
+        config.DocExpansion = "list";
+    });
+}
+
+
+app.MapGet("/main", (string newPath) =>
+{
+    string path = $"{newPath}";
+    if (!Directory.Exists(path))
+    {
+        System.Console.WriteLine($"Directory {path} not found.");
+        return Results.NotFound($"Directory {path} not found.");
+    }
+
+    var directoryInfo = new DirectoryInfo(path);
+    var directoryModel = new DirectoryModel
+    {
+        Name = directoryInfo.Name,
+        Path = directoryInfo.FullName,
+        Status = Status.Active,
+        CreatedBy = Environment.UserName,
+        CreationDate = directoryInfo.CreationTime,
+        ModifiedBy = Environment.UserName,
+        LastModifiedDate = directoryInfo.LastWriteTime,
+        Type = FileType.Directory,
+        Size = new byte[0],
+        SubDirectories = Directory.EnumerateDirectories(directoryInfo.FullName).Select(subDir => new DirectoryModel
+            {
+                Name = Path.GetFileName(subDir),
+                Path = subDir,
+                Status = Status.Active,
+                CreatedBy = Environment.UserName,
+                CreationDate = Directory.GetCreationTime(subDir),
+                ModifiedBy = Environment.UserName,
+                LastModifiedDate = Directory.GetLastWriteTime(subDir),
+                Type = FileType.Directory,
+                Size = new byte[0],
+                hasParent = true,
+                ParentDirectoryId = null // This would be set when saving to the database
+            }).ToList(),
+        Files = Directory.EnumerateFiles(directoryInfo.FullName).Select(file => new FileModel
+            {
+                Name = Path.GetFileName(file),
+                Path = file,
+                Status = Status.Active,
+                CreatedBy = Environment.UserName,
+                CreationDate = File.GetCreationTime(file),
+                ModifiedBy = Environment.UserName,
+                LastModifiedDate = File.GetLastWriteTime(file),
+                Type = File.GetAttributes(file).HasFlag(FileAttributes.Directory) ? FileType.Directory : FileType.File,
+                Size = new byte[0] // You can set this to the actual file size if needed
+            }).ToList(),
+        hasParent = false,
+        ParentDirectoryId = null
+    };
+    return Results.Ok(directoryModel);
+});
+
+
+app.MapGet("/directories", async (DirectoryDb db) => await db.Directories.ToListAsync());
+
+app.MapGet("/files", async (DirectoryDb db) => await db.Files.ToListAsync());
+
+app.MapGet("/directories/{id}/subdirectories", async (int id, DirectoryDb db) =>
+    await db.Directories.Where(d => d.ParentDirectoryId == id).ToListAsync());
+
+app.MapGet("/directories/{id}/files", async (int id, DirectoryDb db) => await db.Files.ToListAsync());
+
+app.MapGet("/directories/{id}", async (int id, DirectoryDb db) =>
+    await db.Directories.FindAsync(id)
+        is DirectoryModel directory
+            ? Results.Ok(directory)
+            : Results.NotFound());
+
+app.MapPost("/directories", async (JsonObject directory, DirectoryDb db) =>
+{
+    DirectoryModel dir = new DirectoryModel
+    {
+        Name = directory["Name"]?.GetValue<string>(),
+        Path = directory["Path"]?.GetValue<string>(),
+        Status = Enum.TryParse(directory["Status"]?.GetValue<string>(), out Status status) ? status : Status.Active,
+        CreatedBy = directory["CreatedBy"]?.GetValue<string>(),
+        CreationDate = directory["CreationDate"] != null ? DateTime.Parse(directory["CreationDate"]!.GetValue<string>()) : DateTime.Now,
+        ModifiedBy = directory["ModifiedBy"]?.GetValue<string>(),
+        LastModifiedDate = directory["LastModifiedDate"] != null ? DateTime.Parse(directory["LastModifiedDate"]!.GetValue<string>()) : DateTime.Now,
+        Type = FileType.Directory,
+        Size = new byte[0],
+        hasParent = directory["hasParent"] != null ? bool.Parse(directory["hasParent"]!.GetValue<string>()) : false,
+        ParentDirectoryId = directory["ParentDirectoryId"] != null ? int.Parse(directory["ParentDirectoryId"]!.GetValue<string>()) : (int?)null
+    };
+
+    db.Directories.Add(dir);
+    await db.SaveChangesAsync();
+
+    return Results.Created($"/directories/{dir.Id}", dir);
+});
+
+app.MapPost("/files", async (FileModel file, DirectoryDb db) =>
+{
+    db.Files.Add(file);
+    await db.SaveChangesAsync();
+
+    return Results.Created($"/files/{file.Id}", file);
+});
+
+app.MapPut("/directories/{id}", async (int id, DirectoryModel updatedDirectory, DirectoryDb db) =>
+{
+    var directory = await db.Directories.FindAsync(id);
+
+    if (directory is null) return Results.NotFound();
+
+    directory.Name = updatedDirectory.Name;
+    directory.Path = updatedDirectory.Path;
+    directory.Status = updatedDirectory.Status;
+    directory.CreationDate = updatedDirectory.CreationDate;
+    directory.LastModifiedDate = updatedDirectory.LastModifiedDate;
+    directory.Type = updatedDirectory.Type;
+    directory.Size = updatedDirectory.Size;
+
+    await db.SaveChangesAsync();
+    return Results.NoContent();
+});
+
+app.MapPut("/files/{id}", async (int id, FileModel updatedFile, DirectoryDb db) =>
+{
+    var file = await db.Files.FindAsync(id);
+
+    if (file is null) return Results.NotFound();
+
+    file.Name = updatedFile.Name;
+    file.Path = updatedFile.Path;
+    file.Status = updatedFile.Status;
+    file.CreationDate = updatedFile.CreationDate;
+    file.LastModifiedDate = updatedFile.LastModifiedDate;
+    file.Type = updatedFile.Type;
+    file.Size = updatedFile.Size;
+
+    await db.SaveChangesAsync();
+    return Results.NoContent();
+});
+
+app.MapDelete("/directories/{id}", async (int id, DirectoryDb db) =>
+{
+    var directory = await db.Directories.FindAsync(id);
+
+    if (directory is null) return Results.NotFound();
+
+    db.Directories.Remove(directory);
+    await db.SaveChangesAsync();
+    return Results.NoContent();
+});
+
+app.MapDelete("/files/{id}", async (int id, DirectoryDb db) =>
+{
+    var file = await db.Files.FindAsync(id);
+
+    if (file is null) return Results.NotFound();
+
+    db.Files.Remove(file);
+    await db.SaveChangesAsync();
+    return Results.NoContent();
+});
